@@ -30,7 +30,6 @@ namespace KU.EditorTools
             {
                 var names = request.Result.Where(p => Packages.Contains(p.name)).Select(p => $"{p.name}@{p.version}");
                 Debug.Log("[KU] Packages installed: " + string.Join(", ", names));
-                EditorUtility.DisplayDialog("KU", "Cinemachine and AI Navigation are installed.", "OK");
             }
             else
             {

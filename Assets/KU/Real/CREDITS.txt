@@ -1,0 +1,9 @@
+Real-world textures, models and sky in this folder come from Poly Haven (https://polyhaven.com),
+released under CC0 (public domain). No attribution is required; credited here with thanks.
+
+Textures: dry_ground_01, sparse_grass, asphalt_02, red_brick_pavers, terrazzo_tiles, painted_plaster_wall, concrete_floor_worn_001
+Models:   SchoolChair_01, SchoolDesk_01, metal_office_desk, plastic_monobloc_chair_01, steel_frame_shelves_01
+Sky:      kloofendal_48d_partly_cloudy_puresky (HDRI)
+Trees:    jacaranda_tree leaf atlas (leaves only), bark_brown_02
+
+Campus map data © OpenStreetMap contributors (ODbL).

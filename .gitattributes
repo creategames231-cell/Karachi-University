@@ -1,0 +1,2 @@
+Assets/Scenes/KUCampus_Dressed.unity filter=lfs diff=lfs merge=lfs -text
+Assets/Scenes/KUCampus_Game.unity filter=lfs diff=lfs merge=lfs -text

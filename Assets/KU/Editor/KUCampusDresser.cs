@@ -69,6 +69,7 @@ namespace KU.EditorTools
                 var layout = JsonUtility.FromJson<Layout>(File.ReadAllText(DataPath));
                 Directory.CreateDirectory(GenDir);
                 MakeMaterials();
+                KUTrees.Materials(mTrunk, mLeaves, mLeavesDark);
 
                 var scene = EditorSceneManager.NewScene(NewSceneSetup.DefaultGameObjects, NewSceneMode.Single);
                 var root = new GameObject("KU_Campus");
@@ -83,7 +84,11 @@ namespace KU.EditorTools
                 outside.transform.position = new Vector3(0, -0.05f, 0);
                 outside.transform.localScale = new Vector3(600, 1, 600);
                 outside.GetComponent<MeshRenderer>().sharedMaterial = mOutside;
-                Make("Boundary_Wall", root.transform, WallLoop(boundary, 2.4f, 0.35f), new[] { mStone }, true);
+                // Main gate where the main road crosses the boundary; the wall is cut around it.
+                var mainRoad = RoadFromEnd(layout, new Vector2(-170, -1440));
+                Vector2 gateC = default, gateIn = default;
+                bool hasGate = mainRoad != null && KUMainGate.Locate(mainRoad, boundary, out gateC, out gateIn);
+                Make("Boundary_Wall", root.transform, WallLoop(boundary, 2.4f, 0.35f, hasGate ? gateC : (Vector2?)null, KUMainGate.GapRadius), new[] { mStone }, true);
 
                 // Green areas and pitches
                 EditorUtility.DisplayProgressBar("KU campus", "Gardens and grounds", 0.12f);
@@ -144,8 +149,8 @@ namespace KU.EditorTools
                 // Landmarks
                 EditorUtility.DisplayProgressBar("KU campus", "Landmarks", 0.6f);
                 var lRoot = Child(root.transform, "Landmarks");
-                if (GateSpot(layout, new Vector2(-170, -1440), out var gp, out var gd)) MainGate(lRoot, gp, gd, "Main Gate (University Road)", true);
-                if (GateSpot(layout, new Vector2(-1415, -998), out gp, out gd)) MainGate(lRoot, gp, gd, "Maskan Gate", false);
+                if (hasGate) KUMainGate.Build(lRoot, gateC, gateIn, boundary, mainRoad, mAsphaltMain, mLeavesDark);
+                if (GateSpot(layout, new Vector2(-1415, -998), out var gp, out var gd)) MainGate(lRoot, gp, gd, "Maskan Gate", false);
                 if (GateSpot(layout, new Vector2(-721, 562), out gp, out gd)) MainGate(lRoot, gp, gd, "North Gate", false);
                 Mosque(lRoot, mosqueAt);
                 AddLabel(labels.transform, "Jamia Masjid Abu Bakar", mosqueAt, 42f);
@@ -174,19 +179,19 @@ namespace KU.EditorTools
         // ---------------- materials & textures ----------------
         static void MakeMaterials()
         {
-            foreach (var s in AllStyles) s.mat = TexMat("Facade_" + s.id, FacadeTexture(s), Color.white, 0.15f);
+            foreach (var s in AllStyles) s.mat = TexMat("Facade_" + s.id, FacadeTexture(s), Color.white, 0.06f);
             mRoof = TexMat("Roof", NoiseTexture(C(150, 145, 135), 0.06f, 11), Color.white, 0.05f);
-            mGround = TexMat("Ground_Soil", NoiseTexture(C(196, 172, 128), 0.09f, 12), Color.white, 0.02f);
+            mGround = TexMat("Ground_Soil", GroundTexture(C(176, 160, 134), C(150, 137, 114), C(138, 134, 98), 0.3f, 12), Color.white, 0.02f);
             mOutside = ColMat("Outside", C(150, 140, 120));
             mAsphalt = TexMat("Asphalt", NoiseTexture(C(88, 88, 90), 0.08f, 13), Color.white, 0.2f);
             mAsphaltMain = TexMat("Asphalt_Main", NoiseTexture(C(70, 70, 74), 0.07f, 14), Color.white, 0.25f);
             mPath = TexMat("Footpath", TileTexture(C(184, 120, 110), C(150, 95, 85)), Color.white, 0.1f); // red paver walkways
             mKerb = TexMat("Kerb", KerbTexture(), Color.white, 0.2f);
-            mGreen = TexMat("Grass", NoiseTexture(C(104, 140, 70), 0.12f, 15), Color.white, 0.02f);
-            mField = TexMat("Field", NoiseTexture(C(120, 150, 75), 0.1f, 16), Color.white, 0.02f);
-            mTrunk = ColMat("Trunk", C(92, 72, 52));
-            mLeaves = ColMat("Leaves", C(78, 120, 52));
-            mLeavesDark = ColMat("Leaves_Dark", C(58, 96, 44));
+            mGreen = TexMat("Grass", GroundTexture(C(96, 128, 62), C(132, 130, 80), C(70, 105, 45), 0.5f, 15), Color.white, 0.02f);
+            mField = TexMat("Field", GroundTexture(C(118, 146, 72), C(150, 140, 92), C(95, 128, 60), 0.4f, 16), Color.white, 0.02f);
+            mTrunk = ColMat("Trunk", C(96, 84, 70));
+            mLeaves = ColMat("Leaves", C(92, 116, 58));
+            mLeavesDark = ColMat("Leaves_Dark", C(55, 78, 40));
             mMarble = TexMat("Marble", NoiseTexture(C(230, 222, 205), 0.05f, 17), Color.white, 0.5f);
             mWhite = TexMat("Mosque_Jaali", JaaliTexture(), Color.white, 0.2f);
             mGateBody = ColMat("Gate_Body", C(236, 214, 170));
@@ -266,6 +271,35 @@ namespace KU.EditorTools
             t.SetPixels(px); t.Apply(true); return t;
         }
 
+        // Seamless value noise: lattice wraps every `period` cells.
+        static float SmoothP(float x, float y, int period, int seed)
+        {
+            int xi = Mathf.FloorToInt(x), yi = Mathf.FloorToInt(y); float fx = x - xi, fy = y - yi;
+            fx = fx * fx * (3 - 2 * fx); fy = fy * fy * (3 - 2 * fy);
+            int x0 = ((xi % period) + period) % period, y0 = ((yi % period) + period) % period, x1 = (x0 + 1) % period, y1 = (y0 + 1) % period;
+            return Mathf.Lerp(Mathf.Lerp(Hash(x0, y0, seed), Hash(x1, y0, seed), fx), Mathf.Lerp(Hash(x0, y1, seed), Hash(x1, y1, seed), fx), fy);
+        }
+
+        // Dusty ground / lawn: soil with darker damp patches, dry-grass tufts and pebbles; tiles seamlessly.
+        static Texture2D GroundTexture(Color soil, Color patch, Color tuft, float tufts, int seed)
+        {
+            const int N = 512; var t = NewTex(N, N); var px = new Color[N * N];
+            for (int y = 0; y < N; y++)
+                for (int x = 0; x < N; x++)
+                {
+                    float fx = x / (float)N, fy = y / (float)N;
+                    float big = SmoothP(fx * 4, fy * 4, 4, seed) * 0.55f + SmoothP(fx * 8, fy * 8, 8, seed + 1) * 0.3f + SmoothP(fx * 32, fy * 32, 32, seed + 2) * 0.15f;
+                    var c = Color.Lerp(soil, patch, Mathf.SmoothStep(0.35f, 0.75f, big));
+                    float grain = SmoothP(fx * 128, fy * 128, 128, seed + 3);
+                    c *= 0.88f + grain * 0.2f + (Hash(x, y, seed + 4) - 0.5f) * 0.08f;
+                    float tuftN = SmoothP(fx * 64, fy * 64, 64, seed + 5);
+                    if (tuftN > 1f - tufts && Hash(x, y, seed + 6) > 0.35f) c = Color.Lerp(c, tuft * (0.8f + Hash(x, y, seed + 7) * 0.4f), 0.75f);
+                    if (Hash(x / 3, y / 3, seed + 8) > 0.992f) c = Color.Lerp(c, C(170, 165, 155), 0.7f); // pebbles
+                    c.a = 1; px[y * N + x] = c;
+                }
+            t.SetPixels(px); t.Apply(true); return t;
+        }
+
         static Texture2D TileTexture(Color a, Color mortar)
         {
             const int N = 64; var t = NewTex(N, N); var px = new Color[N * N];
@@ -298,27 +332,49 @@ namespace KU.EditorTools
             t.SetPixels(px); t.Apply(true); return t;
         }
 
-        // One bay (3.2 m wide) x one storey (3.6 m tall); the mesh UVs repeat it across the walls.
+        // Smooth value noise in 0..1 (for large-scale stains and patches).
+        static float Smooth(float x, float y, int seed)
+        {
+            int xi = Mathf.FloorToInt(x), yi = Mathf.FloorToInt(y); float fx = x - xi, fy = y - yi;
+            fx = fx * fx * (3 - 2 * fx); fy = fy * fy * (3 - 2 * fy);
+            float a = Hash(xi, yi, seed), b = Hash(xi + 1, yi, seed), c = Hash(xi, yi + 1, seed), d = Hash(xi + 1, yi + 1, seed);
+            return Mathf.Lerp(Mathf.Lerp(a, b, fx), Mathf.Lerp(c, d, fx), fy);
+        }
+
+        static float Fbm(float x, float y, int seed) => Smooth(x, y, seed) * 0.5f + Smooth(x * 2.1f, y * 2.1f, seed + 7) * 0.3f + Smooth(x * 4.3f, y * 4.3f, seed + 13) * 0.2f;
+
+        // Four bays (3.2 m each) x two storeys (3.6 m each) per tile, so neighbouring windows differ:
+        // curtains, open or dark panes, split AC units, rain streaks under the sills, grime near the slab.
         static Texture2D FacadeTexture(Style s)
         {
-            const int W = 128, H = 144; var t = NewTex(W, H); var px = new Color[W * H];
+            const int BW = 128, BH = 144, W = BW * 4, H = BH * 2; var t = NewTex(W, H); var px = new Color[W * H];
+            int seed = s.id.Length * 31 + (int)s.pattern;
+            Color[] curtains = { C(200, 70, 60), C(225, 215, 190), C(90, 120, 160), C(210, 180, 90), C(120, 150, 110) };
             for (int y = 0; y < H; y++)
-                for (int x = 0; x < W; x++)
+                for (int x0 = 0; x0 < W; x0++)
                 {
-                    float u = x / (float)W, v = y / (float)H;
-                    Color c = s.wall * (0.95f + Hash(x, y, s.id.Length) * 0.1f);
-                    if (v < 0.05f) c = s.trim; // floor slab line
+                    int bx = x0 / BW, by = y / BH, x = x0 % BW; int yl = y % BH;
+                    float u = x / (float)BW, v = yl / (float)BH;
+                    float cell = Hash(bx, by, seed);
+                    Color c = s.wall * (0.95f + Hash(x0, y, seed) * 0.1f);
+                    // big blotchy discolouration (sun bleaching / damp)
+                    c *= 0.9f + Fbm(x0 / 70f, y / 70f, seed) * 0.18f;
+                    if (v < 0.05f) c = s.trim * (0.9f + Hash(x0, y, 5) * 0.15f); // floor slab line
+                    bool glass = false;
+                    float winL = 0.3f, winR = 0.7f, winB = 0.32f, winT = 0.74f; // window box used for sills, AC and streaks
                     switch (s.pattern)
                     {
                         case Pattern.Punched:
-                            if (u > 0.3f && u < 0.7f && v > 0.32f && v < 0.74f) c = (u < 0.33f || u > 0.67f || v < 0.35f || v > 0.71f) ? s.trim : s.glass;
+                            if (u > 0.3f && u < 0.7f && v > 0.32f && v < 0.74f) { if (u < 0.33f || u > 0.67f || v < 0.35f || v > 0.71f) c = s.trim; else glass = true; }
                             if (u > 0.24f && u < 0.76f && v > 0.76f && v < 0.8f) c = s.trim * 0.8f; // sunshade
                             break;
                         case Pattern.Ribbon:
-                            if (v > 0.38f && v < 0.72f) c = (x % 32 < 2) ? s.trim : s.glass;
+                            winL = 0f; winR = 1f; winB = 0.38f; winT = 0.72f;
+                            if (v > 0.38f && v < 0.72f) { if (x % 32 < 2) c = s.trim; else glass = true; }
                             if (v > 0.72f && v < 0.76f) c = s.trim;
                             break;
                         case Pattern.Jaali:
+                            winB = 0.15f; winT = 0.88f; winL = 0.05f; winR = 0.95f;
                             if (v > 0.15f && v < 0.88f)
                             {
                                 int cx = x % 16 - 8, cy = y % 16 - 8;
@@ -328,23 +384,61 @@ namespace KU.EditorTools
                             break;
                         case Pattern.Brick:
                             {
-                                bool mortar = (y % 9 < 1) || (((x + (y / 9 % 2) * 9) % 18) < 1);
-                                if (mortar) c = s.wall * 1.12f; else c = s.wall * (0.88f + Hash(x / 18, y / 9, 7) * 0.2f);
-                                if (u > 0.35f && u < 0.65f && v > 0.35f && v < 0.72f) c = s.glass;
+                                bool mortar = (y % 9 < 1) || (((x0 + (y / 9 % 2) * 9) % 18) < 1);
+                                if (mortar) c = s.wall * 1.12f; else c = s.wall * (0.84f + Hash(x0 / 18, y / 9, 7) * 0.26f);
+                                winL = 0.35f; winR = 0.65f; winB = 0.35f; winT = 0.72f;
+                                if (u > 0.35f && u < 0.65f && v > 0.35f && v < 0.72f) glass = true;
                             }
                             break;
                         case Pattern.Columns:
-                            if (u < 0.12f || u > 0.88f) c = s.trim; // pilasters
+                            winB = 0.2f; winT = 0.8f;
+                            if (u < 0.12f || u > 0.88f) c = s.trim * (0.95f + Hash(x0, y, 9) * 0.08f); // pilasters
                             else if (u > 0.3f && u < 0.7f && v > 0.2f && v < 0.8f)
                             {
                                 float cu = (u - 0.5f) / 0.2f, cv = (v - 0.68f) / 0.12f;
                                 bool arch = v < 0.68f || (cu * cu + cv * cv) < 1f;
-                                if (arch) c = s.glass;
+                                if (arch) glass = true;
                             }
                             break;
                     }
+                    if (glass)
+                    {
+                        // each window is different: dark pane with sky reflection, a coloured curtain, or a half-open curtain
+                        float wv = Mathf.InverseLerp(winB, winT, v);
+                        if (cell < 0.35f) c = Color.Lerp(s.glass, C(150, 170, 185), wv * 0.55f) * (0.9f + Hash(x0 / 6, y / 40, 3) * 0.15f);
+                        else if (cell < 0.75f) c = curtains[(int)(cell * 97) % curtains.Length] * (0.75f + 0.25f * Mathf.Abs(Mathf.Sin(x * 0.9f))); // folds
+                        else c = (u - winL) / (winR - winL) < 0.45f ? curtains[(int)(cell * 53) % curtains.Length] * 0.8f : s.glass * 0.7f;
+                        if ((x % 21) < 1 && s.pattern != Pattern.Ribbon) c *= 0.45f; // window grille bars
+                    }
+                    else
+                    {
+                        // rain streaks running down from the window sills
+                        if (u > winL && u < winR && v < winB)
+                        {
+                            float col = Hash(x0 / 2, 0, seed + 3);
+                            float fall = (winB - v) / 0.45f;
+                            if (col > 0.55f) c *= 1f - 0.22f * (col - 0.55f) / 0.45f * Mathf.Clamp01(1f - fall) * (0.6f + Smooth(x0 / 3f, y / 9f, 4) * 0.8f);
+                        }
+                        // grime along the slab and the base of the wall
+                        if (v < 0.14f) c *= 0.88f + 0.12f * (v / 0.14f);
+                        if (by == 0 && v < 0.2f) c *= 0.93f + 0.07f * (v / 0.2f);
+                        // a split AC unit under some windows (very Karachi)
+                        if (cell > 0.62f && cell < 0.8f && s.pattern != Pattern.Jaali)
+                        {
+                            float au0 = 0.34f, au1 = 0.62f, av0 = winB - 0.17f, av1 = winB - 0.04f;
+                            if (u > au0 && u < au1 && v > av0 && v < av1)
+                            {
+                                c = C(225, 224, 218);
+                                float gx = (u - au0) / (au1 - au0);
+                                if (gx > 0.55f && gx < 0.9f && (y % 3) == 0) c = C(120, 120, 120); // fan grille
+                                if (v < av0 + 0.012f) c *= 0.6f;
+                            }
+                            if (u > au0 && u < au1 && v > av0 - 0.06f && v < av0) c *= 0.85f; // shadow under it
+                            if (u > 0.47f && u < 0.475f && v < av0 && v > av0 - 0.3f) c = C(60, 60, 60); // drain pipe
+                        }
+                    }
                     c.a = 1f;
-                    px[y * W + x] = c;
+                    px[y * W + x0] = c;
                 }
             t.SetPixels(px); t.Apply(true); return t;
         }
@@ -572,70 +666,43 @@ namespace KU.EditorTools
                 if (Free(p, 4f)) spots.Add(new Vector3(p.x, p.y, 0.7f + (float)rng.NextDouble() * 0.8f));
             }
 
-            // Build one trunk mesh and one canopy mesh per 250 m chunk.
-            var trunk = TrunkMesh(); var canopy = CanopyMesh();
-            var chunks = new Dictionary<Vector2Int, (List<CombineInstance> t, List<CombineInstance> c)>();
+            // Per 250 m chunk: detailed neem trees (LOD0) and a few-card version for distance (LOD1); see KUTrees.
+            const int Variants = 3;
+            var trunks = new Mesh[Variants]; var darks = new Mesh[Variants]; var lights = new Mesh[Variants];
+            for (int k = 0; k < Variants; k++) KUTrees.Near(k, out trunks[k], out darks[k], out lights[k]);
+            KUTrees.Far(out var lodTrunk, out var lodCanopy);
+            var chunks = new Dictionary<Vector2Int, List<CombineInstance>[]>();
             foreach (var s in spots)
             {
                 var key = new Vector2Int(Mathf.FloorToInt(s.x / 250f), Mathf.FloorToInt(s.y / 250f));
-                if (!chunks.TryGetValue(key, out var lists)) { lists = (new List<CombineInstance>(), new List<CombineInstance>()); chunks[key] = lists; }
-                float sc = s.z, rot = (float)rng.NextDouble() * 360f;
+                if (!chunks.TryGetValue(key, out var lists)) { lists = new[] { new List<CombineInstance>(), new List<CombineInstance>(), new List<CombineInstance>(), new List<CombineInstance>(), new List<CombineInstance>() }; chunks[key] = lists; }
+                float sc = s.z, rot = (float)rng.NextDouble() * 360f; int k = rng.Next(Variants);
                 var m = Matrix4x4.TRS(new Vector3(s.x, 0, s.y), Quaternion.Euler(0, rot, 0), new Vector3(sc, sc * (0.9f + (float)rng.NextDouble() * 0.3f), sc));
-                lists.t.Add(new CombineInstance { mesh = trunk, transform = m });
-                lists.c.Add(new CombineInstance { mesh = canopy, transform = m });
+                lists[0].Add(new CombineInstance { mesh = trunks[k], transform = m });
+                lists[1].Add(new CombineInstance { mesh = darks[k], transform = m });
+                lists[2].Add(new CombineInstance { mesh = lights[k], transform = m });
+                lists[3].Add(new CombineInstance { mesh = lodTrunk, transform = m });
+                lists[4].Add(new CombineInstance { mesh = lodCanopy, transform = m });
             }
             var treesRoot = Child(root, "Trees");
-            int ci = 0;
             foreach (var kv in chunks)
             {
-                var tm = new Mesh { indexFormat = IndexFormat.UInt32, name = "Trunks" }; tm.CombineMeshes(kv.Value.t.ToArray(), true, true);
-                var cm = new Mesh { indexFormat = IndexFormat.UInt32, name = "Canopies" }; cm.CombineMeshes(kv.Value.c.ToArray(), true, true);
+                Mesh Comb(List<CombineInstance> l, string n) { var mm = new Mesh { indexFormat = IndexFormat.UInt32, name = n }; mm.CombineMeshes(l.ToArray(), true, true); return mm; }
                 var chunk = Child(treesRoot, $"TreeChunk_{kv.Key.x}_{kv.Key.y}");
-                var t = Make("Trunks", chunk, tm, new[] { mTrunk }, false); t.isStatic = true;
-                var c = Make("Canopies", chunk, cm, new[] { (ci++ % 3 == 0) ? mLeavesDark : mLeaves }, false); c.isStatic = true;
+                var r0 = Make("Trunks", chunk, Comb(kv.Value[0], "Trunks"), new[] { mTrunk }, false).GetComponent<Renderer>();
+                var r1 = Make("Canopy_Dark", chunk, Comb(kv.Value[1], "CanopyDark"), new[] { mLeavesDark }, false).GetComponent<Renderer>();
+                var r2 = Make("Canopy_Light", chunk, Comb(kv.Value[2], "CanopyLight"), new[] { mLeaves }, false).GetComponent<Renderer>();
+                var l0 = Make("Far_Trunks", chunk, Comb(kv.Value[3], "FarTrunks"), new[] { mTrunk }, false).GetComponent<Renderer>();
+                var l1 = Make("Far_Canopies", chunk, Comb(kv.Value[4], "FarCanopies"), new[] { mLeaves }, false).GetComponent<Renderer>();
+                foreach (var r in new[] { r0, r1, r2, l0, l1 }) r.gameObject.isStatic = true;
+                l0.shadowCastingMode = ShadowCastingMode.Off;
+                var lod = chunk.gameObject.AddComponent<LODGroup>();
+                lod.SetLODs(new[] { new LOD(0.18f, new[] { r0, r1, r2 }), new LOD(0.01f, new[] { l0, l1 }) });
+                lod.RecalculateBounds();
             }
             Debug.Log($"KU trees placed: {spots.Count}");
         }
 
-        static Mesh TrunkMesh()
-        {
-            var v = new List<Vector3>(); var t = new List<int>();
-            const int S = 6; float r0 = 0.3f, r1 = 0.2f, h = 3.2f;
-            for (int i = 0; i < S; i++)
-            {
-                float a0 = i * Mathf.PI * 2 / S, a1 = (i + 1) * Mathf.PI * 2 / S;
-                int s = v.Count;
-                v.Add(new Vector3(Mathf.Cos(a0) * r0, 0, Mathf.Sin(a0) * r0)); v.Add(new Vector3(Mathf.Cos(a1) * r0, 0, Mathf.Sin(a1) * r0));
-                v.Add(new Vector3(Mathf.Cos(a1) * r1, h, Mathf.Sin(a1) * r1)); v.Add(new Vector3(Mathf.Cos(a0) * r1, h, Mathf.Sin(a0) * r1));
-                var o = new Vector3(Mathf.Cos((a0 + a1) / 2), 0, Mathf.Sin((a0 + a1) / 2));
-                AddTri(t, v, s, s + 1, s + 2, o); AddTri(t, v, s, s + 2, s + 3, o);
-            }
-            return NewMesh(v, t);
-        }
-
-        // Low-poly neem-like canopy: two flattened icosahedra.
-        static Mesh CanopyMesh()
-        {
-            var v = new List<Vector3>(); var t = new List<int>();
-            AddIco(v, t, new Vector3(0, 4.6f, 0), new Vector3(3.2f, 2.1f, 3.2f));
-            AddIco(v, t, new Vector3(0.9f, 5.6f, -0.5f), new Vector3(2.3f, 1.6f, 2.3f));
-            return NewMesh(v, t);
-        }
-
-        static void AddIco(List<Vector3> v, List<int> t, Vector3 c, Vector3 s)
-        {
-            float p = (1f + Mathf.Sqrt(5f)) / 2f;
-            var q = new[] { new Vector3(-1, p, 0), new Vector3(1, p, 0), new Vector3(-1, -p, 0), new Vector3(1, -p, 0), new Vector3(0, -1, p), new Vector3(0, 1, p),
-                            new Vector3(0, -1, -p), new Vector3(0, 1, -p), new Vector3(p, 0, -1), new Vector3(p, 0, 1), new Vector3(-p, 0, -1), new Vector3(-p, 0, 1) };
-            int[] f = { 0,11,5, 0,5,1, 0,1,7, 0,7,10, 0,10,11, 1,5,9, 5,11,4, 11,10,2, 10,7,6, 7,1,8, 3,9,4, 3,4,2, 3,2,6, 3,6,8, 3,8,9, 4,9,5, 2,4,11, 6,2,10, 8,6,7, 9,8,1 };
-            for (int i = 0; i < f.Length; i += 3)
-            {
-                int b = v.Count;
-                for (int k = 0; k < 3; k++) { var n = q[f[i + k]].normalized; v.Add(c + Vector3.Scale(n, s)); }
-                var mid = (v[b] + v[b + 1] + v[b + 2]) / 3f - c;
-                AddTri(t, v, b, b + 1, b + 2, mid);
-            }
-        }
 
         class SpatialGrid
         {
@@ -881,7 +948,8 @@ namespace KU.EditorTools
             {
                 Vector2 a = p[i], b = p[(i + 1) % p.Count]; var d = b - a; float len = d.magnitude; perimeter += len;
                 var outward = ccw ? new Vector3(d.y, 0, -d.x) : new Vector3(-d.y, 0, d.x);
-                float bays = Mathf.Max(1f, Mathf.Round(len / Bay)), storeys = h / Storey;
+                // UVs: the facade texture holds 4 bays x 2 storeys (see FacadeTexture and KU.KUBuilding)
+                float bays = Mathf.Max(1f, Mathf.Round(len / Bay)) / 4f, storeys = h / Storey / 2f;
                 int s = v.Count;
                 v.Add(new Vector3(a.x, 0, a.y)); uv.Add(new Vector2(0, 0));
                 v.Add(new Vector3(b.x, 0, b.y)); uv.Add(new Vector2(bays, 0));
@@ -926,12 +994,41 @@ namespace KU.EditorTools
 
         static Mesh KerbStrip(List<Vector2> p, float offset, float width, float y) => Strip(p, offset, width, y, 2f);
 
-        static Mesh WallLoop(List<Vector2> p, float h, float thick)
+        // The main campus road as points starting from its end nearest 'outerEnd' (outside the campus).
+        static List<Vector2> RoadFromEnd(Layout l, Vector2 outerEnd)
         {
-            var v = new List<Vector3>(); var t = new List<int>();
+            List<Vector2> best = null; float bd = 60f;
+            foreach (var r in l.roads)
+            {
+                if (r.kind == null || !(r.kind.StartsWith("secondary") || r.kind.StartsWith("primary") || r.kind == "tertiary")) continue;
+                var p = ToPoints(r.pts); if (p.Count < 2) continue;
+                float d0 = (p[0] - outerEnd).magnitude, d1 = (p[p.Count - 1] - outerEnd).magnitude;
+                if (d0 < bd) { bd = d0; best = p; }
+                if (d1 < bd) { bd = d1; best = new List<Vector2>(p); best.Reverse(); }
+            }
+            return best;
+        }
+
+        static Mesh WallLoop(List<Vector2> p, float h, float thick, Vector2? gap = null, float gapR = 0f)
+        {
+            // Split every edge into the pieces that lie outside the gap circle.
+            var pieces = new List<(Vector2 a, Vector2 b)>();
             for (int i = 0; i < p.Count; i++)
             {
-                Vector2 a = p[i], b = p[(i + 1) % p.Count]; var d = (b - a).normalized; var s2 = new Vector2(-d.y, d.x) * thick * 0.5f;
+                Vector2 a = p[i], b = p[(i + 1) % p.Count];
+                if (!gap.HasValue) { pieces.Add((a, b)); continue; }
+                Vector2 d = b - a, f = a - gap.Value;
+                float A = Vector2.Dot(d, d), B = 2 * Vector2.Dot(f, d), Cc = Vector2.Dot(f, f) - gapR * gapR, disc = B * B - 4 * A * Cc;
+                if (disc <= 0 || A < 1e-6f) { pieces.Add((a, b)); continue; }
+                float sq = Mathf.Sqrt(disc), t0 = (-B - sq) / (2 * A), t1 = (-B + sq) / (2 * A);
+                if (t0 > 0) pieces.Add((a, a + d * Mathf.Min(1, t0)));
+                if (t1 < 1) pieces.Add((a + d * Mathf.Max(0, t1), b));
+            }
+            var v = new List<Vector3>(); var t = new List<int>();
+            foreach (var (a, b) in pieces)
+            {
+                if ((b - a).sqrMagnitude < 1e-4f) continue;
+                var d = (b - a).normalized; var s2 = new Vector2(-d.y, d.x) * thick * 0.5f;
                 int s = v.Count;
                 v.Add(new Vector3(a.x + s2.x, 0, a.y + s2.y)); v.Add(new Vector3(b.x + s2.x, 0, b.y + s2.y));
                 v.Add(new Vector3(b.x + s2.x, h, b.y + s2.y)); v.Add(new Vector3(a.x + s2.x, h, a.y + s2.y));
